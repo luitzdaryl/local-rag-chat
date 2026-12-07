@@ -1117,7 +1117,7 @@ async function copyLink() {
     <!-- ───── Top bar ───── -->
     <div class="topbar">
       <header class="app-header">
-        <h1>Ollama Rag Chat</h1>
+        <h1>Local Rag Chat</h1>
         <div class="header-actions">
           <span class="whoami">{{ me?.display_name }}<em v-if="me?.role === 'admin'"> · admin</em></span>
           <button class="theme-toggle" @click="signOut">Sign out</button>
