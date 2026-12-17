@@ -1,4 +1,4 @@
-# Ollama RAG Chat
+# Local RAG Chat
 
 Chat with your own documents, entirely on your own machine. Upload PDFs, Word, Excel, CSV, Markdown or text files, ask questions in plain language, and get answers grounded in those files, with the exact passages each answer came from shown underneath. Language models run locally through [Ollama](https://ollama.com), and your documents and chats are stored in databases on your own computer.
 
