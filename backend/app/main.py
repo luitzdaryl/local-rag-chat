@@ -15,7 +15,7 @@ from fastapi.responses import StreamingResponse
 
 from chunking import chunk_text
 from document_processing import extract_text
-from embeddings import embed_text, embed_texts
+from embeddings import embed_text, embed_texts, EMBED_BATCH_SIZE
 from rerank import rerank, warmup as warmup_reranker
 from vector_store import (
     delete_by_filename,
@@ -41,6 +41,8 @@ NUM_CTX = int(os.environ.get("NUM_CTX", "8192"))  # context window sent to Ollam
 ANSWER_RESERVE_TOKENS = 2048   # always leave this much room for the answer
 CHARS_PER_TOKEN = 3            # pessimistic on purpose: code and tables use more tokens per character
 END_MARKER = "\x1e__END__"     # trailer on the stream when the model hit its length limit
+
+MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "100")) # maximum file size accepted by /api/documents/upload
 
 # Defaults for every tunable knob. The frontend sends its own values with each chat
 # request; anything missing or invalid falls back to these.
@@ -379,44 +381,70 @@ async def chat(request: Request):
 
 # ───────────────────────── Documents ─────────────────────────
 
-# Plain `def`, not `async def`: it does blocking work (file parsing, HTTP calls to
-# Ollama), so FastAPI runs it in a thread pool instead of freezing the server.
+def _event(**fields) -> bytes:
+    """One progress event = one line of JSON."""
+    return (json.dumps(fields, ensure_ascii=False) + "\n").encode("utf-8")
 
+
+# Plain `def`: the file is copied to disk here, and the generator below does the slow,
+# blocking work. Starlette runs both in worker threads, not on the event loop.
 @app.post("/api/documents/upload", dependencies=AUTH)
 def upload_document(file: UploadFile = File(...)):
     if not file.filename:
         raise HTTPException(status_code=400, detail="Missing filename")
-    suffix = Path(file.filename).suffix.lower()
+    filename = file.filename
+    suffix = Path(filename).suffix.lower()
     if suffix not in SUPPORTED_EXTENSIONS:
-        raise HTTPException(status_code=400, detail=f"Unsupported file type: {suffix}")
+        raise HTTPException(status_code=400, detail=f"Unsupported file type: {suffix or '(none)'}")
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         shutil.copyfileobj(file.file, tmp)
         tmp_path = tmp.name
 
-    try:
-        file_size = os.path.getsize(tmp_path)
-        try:
-            text = extract_text(tmp_path)
-        except Exception as e:
-            raise HTTPException(status_code=422, detail=f"Could not read file: {e}")
-
-        chunks = chunk_text(text)
-        if not chunks:
-            raise HTTPException(status_code=400, detail="No extractable text found in file")
-
-        started = time.perf_counter()
-        vectors = embed_texts(chunks)
-        print(f"[upload] {file.filename}: embedded {len(chunks)} chunks in {time.perf_counter() - started:.1f}s")
-
-        # Replace any previous copy only AFTER embedding succeeded, so a failed
-        # re-upload can't wipe the version you already had.
-        delete_by_filename(file.filename)
-        store_chunks(filename=file.filename, chunks=chunks, vectors=vectors, file_size=file_size)
-    finally:
+    file_size = os.path.getsize(tmp_path)
+    if file_size > MAX_UPLOAD_MB * 1024 * 1024:
         os.unlink(tmp_path)
+        raise HTTPException(status_code=413, detail=f"File is larger than the {MAX_UPLOAD_MB} MB limit")
 
-    return {"filename": file.filename, "chunks_stored": len(chunks)}
+    def run():
+        try:
+            yield _event(stage="reading")
+            try:
+                text = extract_text(tmp_path)
+            except Exception as e:
+                yield _event(stage="error", detail=f"Could not read file: {e}")
+                return
+
+            yield _event(stage="chunking")
+            chunks = chunk_text(text)
+            if not chunks:
+                yield _event(stage="error", detail="No extractable text found in file")
+                return
+
+            total = len(chunks)
+            started = time.perf_counter()
+            vectors: list[list[float]] = []
+            yield _event(stage="embedding", done=0, total=total)
+            for i in range(0, total, EMBED_BATCH_SIZE):
+                vectors.extend(embed_texts(chunks[i : i + EMBED_BATCH_SIZE]))
+                yield _event(stage="embedding", done=len(vectors), total=total)
+            print(f"[upload] {filename}: embedded {total} chunks in {time.perf_counter() - started:.1f}s")
+
+            # Replace the old copy only now that the new one is fully embedded. If the user
+            # cancels (the connection closes), we never get here, so the existing version stays.
+            yield _event(stage="saving")
+            delete_by_filename(filename)
+            store_chunks(filename=filename, chunks=chunks, vectors=vectors, file_size=file_size)
+            yield _event(stage="done", chunks=total)
+        except Exception as e:
+            yield _event(stage="error", detail=f"{type(e).__name__}: {e}")
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except FileNotFoundError:
+                pass
+
+    return StreamingResponse(run(), media_type="application/x-ndjson")
 
 
 @app.get("/api/documents", dependencies=AUTH)

@@ -1249,6 +1249,16 @@ async function copyLink() {
                   <template v-if="msg.modelName"><span>·</span><span>{{ msg.modelName }}</span></template>
                   <template v-if="msg.stopped"><span>·</span><span class="stopped-tag">stopped</span></template>
                 </template>
+                
+                 <!-- Alert cut off -->
+                <p v-if="msg.truncated" class="cutoff-note">
+                ⚠ This answer was cut off: the model hit its length limit.
+                <button class="link-btn" :disabled="isStreaming" @click="sendMessage('Please continue from exactly where you stopped.')">Continue</button>
+                or start a new chat, or lower "Conversation memory" in Settings.
+              </p>
+              <p v-if="msg.historyDropped" class="cutoff-note subtle">
+                {{ msg.historyDropped }} earlier message{{ msg.historyDropped === 1 ? '' : 's' }} left out to fit the model's context window.
+              </p>
 
                 <button class="meta-btn" title="Copy message" @click="copyMessage(msg.content, i)">
                   {{ copiedIndex === i ? '✓ Copied' : '⧉ Copy' }}
@@ -2433,5 +2443,8 @@ async function copyLink() {
 .danger-text { color: #f87171; }
 .pending-links { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: 0.82rem; }
 .pending-links li { display: flex; justify-content: space-between; gap: 12px; }
+
+.cutoff-note { margin: 4px 4px 0; max-width: 78%; font-size: 0.75rem; line-height: 1.4; color: #f59e0b; }
+.cutoff-note.subtle { color: var(--color-text-secondary); }
 
 </style>
