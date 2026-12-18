@@ -1,3 +1,4 @@
+name: ollama-rag-chat
 services:
   postgres:
     image: postgres:17-alpine          # pinned major version: upgrading means dump + restore
