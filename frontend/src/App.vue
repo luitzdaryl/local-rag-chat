@@ -4,6 +4,7 @@ import { renderMarkdown } from './markdown.js'
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? ''
 const META_MARKER = '__META__' // first line of every /api/chat stream (see backend)
+const END_MARKER = '\x1e__END__' // the backend appends this when the model ran out of room
 
 // Custom directive: <input v-focus /> focuses the element when it appears
 const vFocus = { mounted: (el) => el.focus() }
@@ -593,6 +594,8 @@ async function generateAnswer(chat) {
     isError: false,
     pending: true, // used to skip saving this message until it finishes streaming
     stopped: false,
+    truncated: false,
+    historyDropped: 0,
   })
   chat.messages.push(assistantMessage)
   scrollToBottom(true)
@@ -641,6 +644,13 @@ async function generateAnswer(chat) {
             assistantMessage.sources = meta.sources || []
             assistantMessage.searchQuery = meta.search_query || null
             assistantMessage.rerankNote = meta.rerank_status || null
+            assistantMessage.historyDropped = meta.history_dropped || 0
+
+            const cut = assistantMessage.content.lastIndexOf(END_MARKER)
+            if (cut !== -1) {
+              assistantMessage.content = assistantMessage.content.slice(0, cut)
+              assistantMessage.truncated = true
+            }
           } catch (e) {
             console.error('Failed to parse metadata:', e)
           }
