@@ -54,7 +54,8 @@ DEFAULT_SETTINGS = {
     "use_keyword_search": True,
     "use_reranker": False,
     "rerank_min_score": None,  # optional cutoff in the reranker's own units (None = off)
-    "history_exchanges": 5,    # previous question+answer pairs the model sees (the new question is always included)
+    "history_exchanges": 3,    # previous question+answer pairs the model sees (the new question is always included)
+    "rewrite_followups": True,  # turn follow-up questions into standalone search queries
 }
 
 
@@ -77,6 +78,7 @@ def read_settings(raw) -> dict:
     num("history_exchanges", 0, 50, int)
     s["use_keyword_search"] = bool(raw.get("use_keyword_search", s["use_keyword_search"]))
     s["use_reranker"] = bool(raw.get("use_reranker", s["use_reranker"]))
+    s["rewrite_followups"] = bool(raw.get("rewrite_followups", s["rewrite_followups"]))
     try:
         v = raw.get("rerank_min_score")
         s["rerank_min_score"] = None if v in (None, "") else float(v)
@@ -283,8 +285,12 @@ async def chat(request: Request):
     # An empty filter list means "no documents selected": skip retrieval entirely
     if use_knowledge_base and document_filter != []:
 
-        if len(full_history) > 1:
-            search_query = await rewrite_followup(model, full_history[:-1], last_user_message)    
+
+        # if len(full_history) > 1:
+        if settings["rewrite_followups"] and len(full_history) > 1:
+            search_query = await rewrite_followup(model, full_history[:-1], last_user_message) 
+
+            print(f"[chat] search query: {search_query!r}")   
 
         # These are blocking calls: run them in worker threads so they don't
         # freeze the event loop (and every other request with it)
@@ -375,6 +381,7 @@ async def chat(request: Request):
                     if chunk.get("done"):
                         finish = chunk.get("done_reason")
                 # "length" means it stopped because it ran out of room, not because it was finished
+                print(f"[chat] model={model} done_reason={finish}")
                 if finish == "length":
                     yield END_MARKER
 

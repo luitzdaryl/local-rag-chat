@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, computed, onMounted, watch, nextTick } from 'vue'
+import { ref, reactive, computed, onMounted, watch, nextTick, onBeforeUnmount } from 'vue'
 import { renderMarkdown } from './markdown.js'
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? ''
@@ -70,7 +70,7 @@ watch(() => confirmState.open, async (open) => {
 /* ───────── Documents (RAG) ───────── */
 const documents = ref([]) // [{ filename, chunks, file_size, uploaded_at }]
 const uploading = ref(false)
-const uploadError = ref('')
+const uploadResults = ref([]) // [{ name, ok, note }]
 
 // Documents the user has UNticked. Storing exclusions (not inclusions) means
 // newly uploaded files are searched by default.
@@ -122,7 +122,8 @@ const DEFAULT_RETRIEVAL = {
   use_keyword_search: true,
   use_reranker: false,
   rerank_min_score: null,
-  history_exchanges: 5,
+  history_exchanges: 3,
+  rewrite_followups: true,
 }
 const storedRetrieval = loadJson('retrievalSettings', {})
 // Known keys only, so renamed settings (like the old history_limit) can't linger
@@ -538,7 +539,7 @@ function handleComposerKey(e) {
 
 /* ───────── Sending, streaming, stopping, regenerating ───────── */
 
-async function sendMessage(overrideText) {
+  async function sendMessage(overrideText, opts = {}) {
   // overrideText is only a string when called from saveEdit; a click handler
   // would pass an event object, so check the type rather than truthiness.
   const text = (typeof overrideText === 'string' ? overrideText : userInput.value).trim()
@@ -558,7 +559,7 @@ async function sendMessage(overrideText) {
     userInput.value = ''
     await nextTick(autoResizeComposer)
   }
-  await generateAnswer(chat)
+  await generateAnswer(chat, opts)
 }
 
 async function regenerate() {
@@ -574,7 +575,8 @@ function stopGeneration() {
   abortController?.abort()
 }
 
-async function generateAnswer(chat) {
+async function generateAnswer(chat, opts = {}) {
+  
   const startedAt = Date.now()
 
   // History to send: skip error bubbles and empty messages
@@ -612,7 +614,7 @@ async function generateAnswer(chat) {
       body: JSON.stringify({
         model: selectedModel.value,
         prompt_instruction: promptInstruction.value,
-        use_knowledge_base: useKnowledgeBase.value,
+        use_knowledge_base: useKnowledgeBase.value && !opts.noRetrieval,
         document_filter: documentFilter.value,
         retrieval_settings: { ...retrieval },
         messages: history,
@@ -727,28 +729,175 @@ async function loadDocuments() {
   }
 }
 
-async function handleFileUpload(event) {
-  const file = event.target.files[0]
-  if (!file) return
+/* ───────── Uploading: queue, streamed progress, drag-and-drop ───────── */
+const uploadProgress = ref(null) // { current, total, name, stage, done, chunks } while a file is processed
+let uploadQueue = []
+let uploadAbort = null
+let batchTotal = 0
+let batchDone = 0
+let seenNames = new Set()
+
+const STAGE_LABELS = {
+  reading: 'Reading the file…',
+  chunking: 'Splitting into passages…',
+  embedding: 'Embedding passages',
+  saving: 'Saving…',
+}
+const embedPercent = computed(() => {
+  const p = uploadProgress.value
+  return p && p.stage === 'embedding' && p.chunks ? Math.round((p.done / p.chunks) * 100) : 0
+})
+
+// Sends one file and reads the stream of progress events (one JSON object per line)
+async function uploadOne(file, onEvent) {
+  const formData = new FormData()
+  formData.append('file', file)
+  const res = await apiFetch('/api/documents/upload', { method: 'POST', body: formData, signal: uploadAbort.signal })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(typeof err.detail === 'string' ? err.detail : `Upload failed (${res.status})`)
+  }
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let final = null
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let nl
+    while ((nl = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, nl).trim()
+      buffer = buffer.slice(nl + 1)
+      if (!line) continue
+      const ev = JSON.parse(line)
+      onEvent(ev)
+      if (ev.stage === 'done' || ev.stage === 'error') final = ev
+    }
+  }
+  if (!final) throw new Error('The connection closed before the upload finished')
+  if (final.stage === 'error') throw new Error(final.detail)
+  return final
+}
+
+// Files added while an upload is running join the queue; the running loop picks them up
+async function handleFiles(files) {
+  if (!files.length) return
+  if (!uploading.value) {
+    uploadResults.value = []
+    batchTotal = 0
+    batchDone = 0
+    seenNames = new Set()
+  }
+  uploadQueue.push(...files)
+  batchTotal += files.length
+  if (uploading.value) return
 
   uploading.value = true
-  uploadError.value = ''
   try {
-    const formData = new FormData()
-    formData.append('file', file)
-    const res = await apiFetch(`/api/documents/upload`, { method: 'POST', body: formData })
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}))
-      throw new Error(err.detail || `Upload failed (${res.status})`)
+    while (uploadQueue.length) {
+      const file = uploadQueue.shift()
+      batchDone++
+      uploadProgress.value = { current: batchDone, total: batchTotal, name: file.name, stage: 'reading', done: 0, chunks: 0 }
+
+      // Documents are keyed by filename, so same-named files would overwrite each other
+      if (seenNames.has(file.name)) {
+        uploadResults.value.push({ name: file.name, ok: false, note: 'skipped: another file with this name is in the same batch' })
+        continue
+      }
+      seenNames.add(file.name)
+
+      const replacing = documents.value.some((d) => d.filename === file.name)
+      uploadAbort = new AbortController()
+      try {
+        const final = await uploadOne(file, (ev) => {
+          const p = uploadProgress.value
+          p.stage = ev.stage
+          if (ev.done !== undefined) p.done = ev.done
+          if (ev.total !== undefined) p.chunks = ev.total
+        })
+        uploadResults.value.push({
+          name: file.name,
+          ok: true,
+          note: `${final.chunks} chunks${replacing ? ', replaced the previous version' : ''}`,
+        })
+      } catch (e) {
+        uploadResults.value.push({
+          name: file.name,
+          ok: false,
+          note: e.name === 'AbortError' ? 'cancelled' : e instanceof TypeError ? 'could not reach the backend' : e.message,
+        })
+      } finally {
+        uploadAbort = null
+      }
+      await loadDocuments() // each file appears as soon as it's ready
     }
-    await loadDocuments()
-  } catch (e) {
-    uploadError.value = e.message
   } finally {
     uploading.value = false
-    event.target.value = '' // so re-uploading the same filename works
+    uploadProgress.value = null
+    uploadQueue = []
   }
 }
+
+function cancelUploads() {
+  for (const f of uploadQueue) uploadResults.value.push({ name: f.name, ok: false, note: 'cancelled' })
+  uploadQueue = []
+  uploadAbort?.abort() // an existing copy of the file is left untouched
+}
+
+function handleFileUpload(event) {
+  const files = Array.from(event.target.files || [])
+  event.target.value = '' // so picking the same files again works
+  handleFiles(files)
+}
+
+/* Drag-and-drop anywhere on the page. We must handle drops ourselves: otherwise a file dropped
+   outside a drop zone would be opened by the browser, and you'd lose the app. A counter tracks
+   enter/leave across child elements without flicker. */
+const dragging = ref(false)
+let dragDepth = 0
+const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files')
+
+function onWindowDragEnter(e) {
+  if (!hasFiles(e)) return // dragging text or links: ignore
+  e.preventDefault()
+  dragDepth++
+  dragging.value = authState.value === 'ready'
+}
+function onWindowDragOver(e) {
+  if (!hasFiles(e)) return
+  e.preventDefault() // required, or the browser refuses the drop
+  e.dataTransfer.dropEffect = 'copy'
+}
+function onWindowDragLeave(e) {
+  if (!hasFiles(e)) return
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) dragging.value = false
+}
+function onWindowDrop(e) {
+  if (!hasFiles(e)) return
+  e.preventDefault()
+  dragDepth = 0
+  dragging.value = false
+  if (authState.value !== 'ready') return // on the sign-in page: ignore the drop
+  const files = Array.from(e.dataTransfer.files || [])
+  if (!files.length) return
+  activeTab.value = 'documents'
+  handleFiles(files)
+}
+onMounted(() => {
+  window.addEventListener('dragenter', onWindowDragEnter)
+  window.addEventListener('dragover', onWindowDragOver)
+  window.addEventListener('dragleave', onWindowDragLeave)
+  window.addEventListener('drop', onWindowDrop)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('dragenter', onWindowDragEnter)
+  window.removeEventListener('dragover', onWindowDragOver)
+  window.removeEventListener('dragleave', onWindowDragLeave)
+  window.removeEventListener('drop', onWindowDrop)
+})
 
 async function deleteDocument(filename) {
   const ok = await askConfirm({
@@ -806,6 +955,8 @@ async function apiFetch(path, options = {}) {
 }
 
 function endSession(message = '') {
+  uploadQueue = []
+  uploadAbort?.abort()
   abortController?.abort()
   chats.value = []
   documents.value = []
@@ -1069,6 +1220,10 @@ async function copyLink() {
   <!-- ───────── Main app shell ───────── -->
 
   <div v-else class="shell">
+
+    <div v-if="dragging" class="drop-overlay">
+      <div class="drop-overlay-box">Drop files to add them to your knowledge base</div>
+    </div>
     
     <!-- ───── Sidebar: chat list ───── -->
     <aside class="sidebar">
@@ -1157,12 +1312,43 @@ async function copyLink() {
         <div class="documents-header">
           <h3>📄 Documents</h3>
           <label class="upload-button">
-            {{ uploading ? 'Uploading...' : '+ Upload' }}
-            <input type="file" @change="handleFileUpload" :disabled="uploading" hidden />
+            + Upload
+            <input type="file" multiple accept=".txt,.md,.pdf,.docx,.xlsx,.csv" @change="handleFileUpload" hidden />
           </label>
         </div>
 
-        <p v-if="uploadError" class="upload-error">{{ uploadError }}</p>
+        <p class="upload-hint">Drag files anywhere on this page, or use + Upload. Supported: PDF, Word, Excel, CSV, Markdown, text.</p>
+
+        <div v-if="uploadProgress" class="upload-progress">
+          <div class="upload-progress-head">
+            <span>File {{ uploadProgress.current }} of {{ uploadProgress.total }}: <strong>{{ uploadProgress.name }}</strong></span>
+            <button class="link-btn" @click="cancelUploads">Cancel</button>
+          </div>
+          <div class="upload-stage">
+            {{ STAGE_LABELS[uploadProgress.stage] || 'Working…' }}
+            <template v-if="uploadProgress.stage === 'embedding' && uploadProgress.chunks">
+              : {{ uploadProgress.done }} / {{ uploadProgress.chunks }}
+            </template>
+          </div>
+          <div class="progress-track">
+            <div
+              class="progress-fill"
+              :class="{ indeterminate: uploadProgress.stage !== 'embedding' }"
+              :style="uploadProgress.stage === 'embedding' ? { width: embedPercent + '%' } : null"></div>
+          </div>
+        </div>
+
+        <div v-if="uploadResults.length" class="upload-results">
+          <div class="upload-results-head">
+            <span>Upload results</span>
+            <button v-if="!uploading" class="link-btn" @click="uploadResults = []">Dismiss</button>
+          </div>
+          <ul>
+            <li v-for="(r, i) in uploadResults" :key="i" :class="r.ok ? 'ok' : 'fail'">
+              <span class="mark">{{ r.ok ? '✓' : '✕' }}</span> {{ r.name }} <em>— {{ r.note }}</em>
+            </li>
+          </ul>
+        </div>
 
         <template v-if="documents.length">
           <div class="doc-toolbar">
@@ -1251,10 +1437,12 @@ async function copyLink() {
                 </template>
                 
                  <!-- Alert cut off -->
-                <p v-if="msg.truncated" class="cutoff-note">
+                 <p v-if="msg.truncated" class="cutoff-note">
                 ⚠ This answer was cut off: the model hit its length limit.
-                <button class="link-btn" :disabled="isStreaming" @click="sendMessage('Please continue from exactly where you stopped.')">Continue</button>
-                or start a new chat, or lower "Conversation memory" in Settings.
+                <template v-if="i === activeMessages.length - 1">
+                  <button class="link-btn" :disabled="isStreaming" @click="sendMessage('Please continue from exactly where you stopped.', { noRetrieval: true })">Continue</button>
+                  or start a new chat, or lower "Conversation memory" in Settings.
+                </template>
               </p>
               <p v-if="msg.historyDropped" class="cutoff-note subtle">
                 {{ msg.historyDropped }} earlier message{{ msg.historyDropped === 1 ? '' : 's' }} left out to fit the model's context window.
@@ -1415,6 +1603,11 @@ async function copyLink() {
                 </div>
 
                 <div class="setting-row">
+                  <div>
+                    <strong>Rewrite follow-up questions for search</strong>
+                    <p class="settings-hint">Earlier question-and-answer pairs sent to the model with each new question, with or without documents. 0 = each question stands alone. Follow-up searching is a separate setting</p>
+                  </div>
+                  <label class="switch"><input type="checkbox" v-model="retrieval.rewrite_followups" /><span class="switch-slider"></span></label>
                   <div>
                     <strong>Conversation memory (exchanges)</strong>
                     <p class="settings-hint">Include previous Q&A pairs. 0 = no history</p>
@@ -2446,5 +2639,26 @@ async function copyLink() {
 
 .cutoff-note { margin: 4px 4px 0; max-width: 78%; font-size: 0.75rem; line-height: 1.4; color: #f59e0b; }
 .cutoff-note.subtle { color: var(--color-text-secondary); }
+
+.upload-hint { margin: 8px 0 0; font-size: 0.78rem; color: var(--color-text-secondary); }
+.upload-progress { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 8px; font-size: 0.82rem; }
+.upload-progress-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.upload-progress-head span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload-stage { color: var(--color-text-secondary); margin-bottom: 6px; }
+.progress-track { height: 6px; border-radius: 3px; background: var(--color-surface-alt); overflow: hidden; }
+.progress-fill { height: 100%; border-radius: 3px; background: var(--color-accent); transition: width 0.2s; }
+.progress-fill.indeterminate { width: 35%; animation: slide 1.1s ease-in-out infinite; }
+@keyframes slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+
+.upload-results { margin-top: 10px; border: 1px solid var(--color-border); border-radius: 8px; padding: 8px 10px; font-size: 0.8rem; }
+.upload-results-head { display: flex; justify-content: space-between; color: var(--color-text-secondary); margin-bottom: 4px; }
+.upload-results ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.upload-results li { word-break: break-word; }
+.upload-results em { font-style: normal; color: var(--color-text-secondary); }
+.upload-results .ok .mark { color: #34d399; }
+.upload-results .fail .mark, .upload-results .fail em { color: #f87171; }
+
+.drop-overlay { position: fixed; inset: 0; z-index: 900; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.55); pointer-events: none; }
+.drop-overlay-box { padding: 28px 40px; border: 2px dashed var(--color-accent); border-radius: 16px; background: var(--color-surface); color: var(--color-text); font-size: 1.05rem; font-weight: 600; }
 
 </style>
