@@ -101,7 +101,8 @@ const documentFilter = computed(() =>
 const useKnowledgeBase = ref(localStorage.getItem('useKnowledgeBase') !== 'false')
 watch(useKnowledgeBase, (v) => localStorage.setItem('useKnowledgeBase', v))
 
-const DEFAULT_INSTRUCTION = `Answer the question using ONLY the context below. If the context doesn't contain the answer, say you don't know — do not make up information. Do not use your internal knowledge or any information not present in the context.`
+const DEFAULT_INSTRUCTION = `Answer the question using ONLY the context below. If the context doesn't contain the answer, say you don't know — do not make up information. 
+                             Do not use your internal knowledge or any information not present in the context.`
 const promptInstruction = ref(localStorage.getItem('ragInstruction') || DEFAULT_INSTRUCTION)
 
 watch(promptInstruction, (v) => localStorage.setItem('ragInstruction', v))
