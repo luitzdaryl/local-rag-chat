@@ -94,7 +94,7 @@ def is_relevant(c: dict, s: dict) -> bool:
         and dense >= s["dense_floor"]
     )
 
-
+#───────────────────────── Chat history trimming ─────────────────────────
 def trim_history(messages: list[dict], exchanges: int) -> list[dict]:
     """Keep the newest message plus the previous `exchanges` question/answer pairs."""
     keep = 2 * exchanges + 1
@@ -106,7 +106,25 @@ def trim_history(messages: list[dict], exchanges: int) -> list[dict]:
         trimmed = trimmed[1:]
     return trimmed
 
+#───────────────────────── Context window trimming ─────────────────────────
+def fit_to_context(messages: list[dict]) -> list[dict]:
+    """Drop the OLDEST messages until the prompt leaves room for the answer.
+    The newest message (the question, plus any retrieved passages) is always kept."""
+    budget = max(NUM_CTX - ANSWER_RESERVE_TOKENS, 1024) * CHARS_PER_TOKEN
+    kept: list[dict] = []
+    used = 0
+    for m in reversed(messages):
+        size = len(m.get("content", "")) + 16  # +16: rough per-message overhead
+        if kept and used + size > budget:
+            break
+        kept.append(m)
+        used += size
+    kept.reverse()
+    while len(kept) > 1 and kept[0].get("role") != "user":
+        kept = kept[1:]  # a conversation should start with a user message
+    return kept
 
+#───────────────────────── FastAPI lifespan ─────────────────────────
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await asyncio.to_thread(init_db)  # waits up to 60s for Postgres, then applies migrations
