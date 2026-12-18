@@ -37,6 +37,11 @@ OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
 SUPPORTED_EXTENSIONS = {".txt", ".md", ".pdf", ".docx", ".xlsx", ".csv"}
 RERANK_POOL = 20  # at most this many passing passages go through the reranker
 
+NUM_CTX = int(os.environ.get("NUM_CTX", "8192"))  # context window sent to Ollama (prompt + answer, in tokens)
+ANSWER_RESERVE_TOKENS = 2048   # always leave this much room for the answer
+CHARS_PER_TOKEN = 3            # pessimistic on purpose: code and tables use more tokens per character
+END_MARKER = "\x1e__END__"     # trailer on the stream when the model hit its length limit
+
 # Defaults for every tunable knob. The frontend sends its own values with each chat
 # request; anything missing or invalid falls back to these.
 DEFAULT_SETTINGS = {
