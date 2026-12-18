@@ -238,7 +238,7 @@ async def rewrite_followup(model: str, history: list[dict], question: str) -> st
                     "model": model,
                     "prompt": prompt,
                     "stream": False,
-                    "options": {"temperature": 0, "num_predict": 100},
+                    "options": {"temperature": 0, "num_predict": 100, "num_ctx": NUM_CTX},
                 },
             )
             resp.raise_for_status()
@@ -314,8 +314,14 @@ async def chat(request: Request):
             relevant_chunks = passing[: settings["top_k"]]
 
     augmented_messages = messages[:-1] + [
+
+            
         {"role": "user", "content": build_rag_prompt(last_user_message, relevant_chunks, prompt_instruction)}
     ]
+
+    fitted = fit_to_context(augmented_messages)
+    history_dropped = len(augmented_messages) - len(fitted)
+    augmented_messages = fitted
 
     meta = {
         "sources": [
@@ -325,6 +331,7 @@ async def chat(request: Request):
                 "keyword_rank": c["keyword_rank"],
                 "rerank": round(c["rerank"], 3) if c.get("rerank") is not None else None,
                 "text": c["text"],
+                "history_dropped": history_dropped,
             }
             for c in relevant_chunks
         ],
@@ -341,12 +348,18 @@ async def chat(request: Request):
             async with client.stream(
                 "POST",
                 f"{OLLAMA_BASE_URL}/api/chat",
-                json={"model": model, "messages": augmented_messages, "stream": True},
+                json={
+                    "model": model,
+                    "messages": augmented_messages,
+                    "stream": True,
+                    "options": {"num_ctx": NUM_CTX},
+                },
             ) as response:
                 if response.status_code != 200:
                     detail = (await response.aread()).decode(errors="replace")[:200]
                     yield f"[Ollama error {response.status_code}: {detail}]"
                     return
+                finish = None
                 async for line in response.aiter_lines():
                     if not line:
                         continue
@@ -357,8 +370,11 @@ async def chat(request: Request):
                     content = chunk.get("message", {}).get("content", "")
                     if content:
                         yield content
-
-    return StreamingResponse(event_stream(), media_type="text/plain")
+                    if chunk.get("done"):
+                        finish = chunk.get("done_reason")
+                # "length" means it stopped because it ran out of room, not because it was finished
+                if finish == "length":
+                    yield END_MARKER
 
 
 # ───────────────────────── Documents ─────────────────────────
