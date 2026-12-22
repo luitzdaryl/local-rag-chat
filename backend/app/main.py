@@ -339,13 +339,13 @@ async def chat(request: Request):
                 "keyword_rank": c["keyword_rank"],
                 "rerank": round(c["rerank"], 3) if c.get("rerank") is not None else None,
                 "text": c["text"],
-                "history_dropped": history_dropped,
             }
             for c in relevant_chunks
         ],
         # only sent when the rewrite actually changed the question
         "search_query": search_query if search_query != last_user_message else None,
         "rerank_status": rerank_status,
+        "history_dropped": history_dropped,
     }
 
     async def event_stream():
@@ -384,6 +384,8 @@ async def chat(request: Request):
                 print(f"[chat] model={model} done_reason={finish}")
                 if finish == "length":
                     yield END_MARKER
+
+    return StreamingResponse(event_stream(), media_type="text/plain")        
 
 
 # ───────────────────────── Documents ─────────────────────────

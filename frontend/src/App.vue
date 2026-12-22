@@ -1621,8 +1621,6 @@ async function copyLink() {
           </details>
       </div>
 
-
-
         <!-- Admin Panel -->
         <div v-if="activeTab === 'admin' && me?.role === 'admin'" class="admin-panel">
         <h3>🛡️ Users</h3>
