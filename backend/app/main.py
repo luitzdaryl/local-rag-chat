@@ -148,7 +148,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Ollama RAG Chat Backend",
+    title="Local Rag Chat Backend",
     lifespan=lifespan,
     docs_url="/api/docs",
     openapi_url="/api/openapi.json",

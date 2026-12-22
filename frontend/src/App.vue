@@ -1176,7 +1176,7 @@ async function copyLink() {
 
 <div v-if="authState !== 'ready'" class="auth-page">
     <div class="auth-card">
-      <h1>Ollama Rag Chat</h1>
+      <h1>Local Rag Chat</h1>
 
       <p v-if="authState === 'loading'" class="auth-note">Loading…</p>
 
