@@ -1443,18 +1443,6 @@ async function copyLink() {
                   <template v-if="msg.modelName"><span>·</span><span>{{ msg.modelName }}</span></template>
                   <template v-if="msg.stopped"><span>·</span><span class="stopped-tag">stopped</span></template>
                 </template>
-                
-                 <!-- Alert cut off -->
-                 <p v-if="msg.truncated" class="cutoff-note">
-                ⚠ This answer was cut off: the model hit its length limit.
-                <template v-if="i === activeMessages.length - 1">
-                  <button class="link-btn" :disabled="isStreaming" @click="sendMessage('Please continue from exactly where you stopped.', { noRetrieval: true })">Continue</button>
-                  or start a new chat, or lower "Conversation memory" in Settings.
-                </template>
-              </p>
-              <p v-if="msg.historyDropped" class="cutoff-note subtle">
-                {{ msg.historyDropped }} earlier message{{ msg.historyDropped === 1 ? '' : 's' }} left out to fit the model's context window.
-              </p>
 
                 <button class="meta-btn" title="Copy message" @click="copyMessage(msg.content, i)">
                   {{ copiedIndex === i ? '✓ Copied' : '⧉ Copy' }}
@@ -1470,6 +1458,17 @@ async function copyLink() {
                   title="Generate a new answer"
                   @click="regenerate">↻ Regenerate</button>
               </div>
+
+              <p v-if="msg.truncated" class="cutoff-note">
+                ⚠ This answer was cut off: the model hit its length limit.
+                <template v-if="i === activeMessages.length - 1">
+                  <button class="link-btn" :disabled="isStreaming" @click="sendMessage('Please continue from exactly where you stopped.', { noRetrieval: true })">Continue</button>
+                  or start a new chat, or lower "Conversation memory" in Settings.
+                </template>
+              </p>
+              <p v-if="msg.historyDropped" class="cutoff-note subtle">
+                {{ msg.historyDropped }} earlier message{{ msg.historyDropped === 1 ? '' : 's' }} left out to fit the model's context window.
+              </p>
 
               <details v-if="msg.sources && msg.sources.length" class="sources-expander">
                 <summary>Sources ({{ msg.sources.length }})</summary>
@@ -1613,12 +1612,15 @@ async function copyLink() {
                 <div class="setting-row">
                   <div>
                     <strong>Rewrite follow-up questions for search</strong>
-                    <p class="settings-hint">Earlier question-and-answer pairs sent to the model with each new question, with or without documents. 0 = each question stands alone. Follow-up searching is a separate setting</p>
+                    <p class="settings-hint">Turns "and the second one?" into a standalone search query using the recent conversation. Costs one extra short model call per follow-up. Off = the search sees only your literal message</p>
                   </div>
                   <label class="switch"><input type="checkbox" v-model="retrieval.rewrite_followups" /><span class="switch-slider"></span></label>
+                </div>
+
+                <div class="setting-row">
                   <div>
                     <strong>Conversation memory (exchanges)</strong>
-                    <p class="settings-hint">Include previous Q&A pairs. 0 = no history</p>
+                    <p class="settings-hint">Earlier question-and-answer pairs sent to the model with each new question, with or without documents. 0 = each question stands alone. Follow-up searching is a separate setting</p>
                   </div>
                   <input class="num-input" type="number" min="0" max="50" v-model.number="retrieval.history_exchanges" />
                 </div>
