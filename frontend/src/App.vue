@@ -648,11 +648,11 @@ async function generateAnswer(chat, opts = {}) {
             assistantMessage.rerankNote = meta.rerank_status || null
             assistantMessage.historyDropped = meta.history_dropped || 0
 
-            const cut = assistantMessage.content.lastIndexOf(END_MARKER)
-            if (cut !== -1) {
-              assistantMessage.content = assistantMessage.content.slice(0, cut)
-              assistantMessage.truncated = true
-            }
+          //   const cut = assistantMessage.content.lastIndexOf(END_MARKER)
+          //   if (cut !== -1) {
+          //     assistantMessage.content = assistantMessage.content.slice(0, cut)
+          //     assistantMessage.truncated = true
+          //   }
           } catch (e) {
             console.error('Failed to parse metadata:', e)
           }
@@ -665,6 +665,14 @@ async function generateAnswer(chat, opts = {}) {
       buffer = ''
       scrollToBottom()
     }
+
+    // The backend appends this marker when the model stopped because it ran out of room
+    const cut = assistantMessage.content.lastIndexOf(END_MARKER)
+    if (cut !== -1) {
+      assistantMessage.content = assistantMessage.content.slice(0, cut)
+      assistantMessage.truncated = true
+    }
+
   } catch (err) {
     if (err.name === 'AbortError') {
       assistantMessage.stopped = true // keep whatever text had already arrived
