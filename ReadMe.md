@@ -72,7 +72,7 @@ ollama pull llama3.2  # or any chat model you prefer
 
 ```bash
 git clone https://github.com/luitzdaryl/local-rag-chat.git
-cd ollama-rag-chat
+cd local-rag-chat
 docker compose up --build -d
 docker compose ps        # wait until backend and postgres say "healthy"
 docker compose exec backend python -m admin create-admin
